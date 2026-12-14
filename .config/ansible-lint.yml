@@ -1,3 +1,9 @@
+# The Galaxy role namespace carries the GitHub login's casing
+# (LoreleiAurora), which the role-name rule rejects; the importer's own
+# ansible-lint run accepts it, so the rule is skipped for the metadata.
 exclude_paths:
   - .idea
   - tests/vm/tmp
+
+skip_list:
+  - role-name

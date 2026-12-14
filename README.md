@@ -8,10 +8,11 @@ the feature selection and boot mode coming from role variables. All
 conversion logic stays in the wizard: this role only fetches it,
 pre-checks the ground, and runs it.
 
-Galaxy name: `loreleiaurora.steamify_cachyos` (the repository is
+Galaxy name: `LoreleiAurora.steamify_cachyos` (the repository is
 `ansible-role-steamify-cachyos`; the import pins the role name, since
 Galaxy derives it from the repo name and only `ansible-role-` is
-trimmed there).
+trimmed there, and the namespace comes from the GitHub login's
+casing).
 
 ## Requirements
 
@@ -177,7 +178,7 @@ namespace and role auto-create from the GitHub login and repo name).
 - hosts: steamify
   gather_facts: true
   roles:
-    - role: loreleiaurora.steamify_cachyos
+    - role: LoreleiAurora.steamify_cachyos
       vars:
         steamify_cachyos_options: [gaming, vapor_theme, single_user, shortcut, update_notifier]
         steamify_cachyos_boot: gamescope
