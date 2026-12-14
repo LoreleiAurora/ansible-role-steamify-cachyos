@@ -15,6 +15,13 @@ on:
     # Weekly, so the smoke test also runs without anyone remembering.
     - cron: '0 6 * * 1'
 
+# A new push on the same ref (Renovate's rebase-and-push does that a lot)
+# supersedes the previous run; cancel the stale one instead of stacking
+# ten in-flight QEMU jobs.
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint:
     runs-on: ubuntu-latest
