@@ -90,7 +90,9 @@ jobs:
             echo "CHANGELOG has no released section yet; nothing to tag."
             exit 0
           fi
-          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+          # checkout@v4 does not fetch tags, so the check must look at the
+          # remote, not the local refs.
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
             echo "v$version already exists; nothing to release."
             exit 0
           fi
