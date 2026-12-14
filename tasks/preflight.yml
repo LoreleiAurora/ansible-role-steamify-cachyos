@@ -1,0 +1,154 @@
+---
+# Pre-script checks. The wizard has its own preflight, but these catch the
+# things that would fail mid-run (or hang Ansible) before they cost an
+# hour of DKMS builds. Two severities: hard fail, and warn (the script
+# handles it itself, you just want to know).
+
+- name: Read /etc/os-release
+  ansible.builtin.slurp:
+    src: /etc/os-release
+  become: false
+  register: steamify_cachyos_os_release
+
+- name: Check that the target is CachyOS
+  ansible.builtin.assert:
+    that: (steamify_cachyos_os_release.content | b64decode) is search('(?m)^ID=cachyos\s*$')
+    fail_msg: >-
+      Steamify supports CachyOS only (os-release does not carry
+      ID=cachyos); the wizard's own preflight would refuse later.
+    success_msg: CachyOS confirmed.
+
+- name: Check that we are not root (the wizard refuses another user)
+  ansible.builtin.assert:
+    that: ansible_user_id != 'root'
+    fail_msg: >-
+      The wizard runs as the normal user and configures $HOME of whoever
+      invokes it. Connect as the user Steamify should configure, not root.
+
+- name: Check for passwordless sudo (an interactive prompt would hang the run)
+  ansible.builtin.shell: |
+    command -v sudo >/dev/null 2>&1 && sudo -n true
+  args:
+    executable: /bin/bash
+  become: false
+  changed_when: false
+  failed_when: false
+  register: steamify_cachyos_sudo_probe
+
+- name: Fail when passwordless sudo is missing
+  ansible.builtin.assert:
+    that: steamify_cachyos_sudo_probe.rc == 0
+    fail_msg: >-
+      The wizard runs per-command sudo with --noconfirm and --defaults
+      needs it without a password. Give ansible_user NOPASSWD sudo (e.g.
+      a /etc/sudoers.d/ rule) or the run hangs on the first pacman call.
+
+- name: Check that pacman is not already running
+  ansible.builtin.stat:
+    path: /var/lib/pacman/db.lck
+  become: false
+  register: steamify_cachyos_pacman_lock
+
+- name: Fail when the pacman database is locked
+  ansible.builtin.assert:
+    that: not steamify_cachyos_pacman_lock.stat.exists
+    fail_msg: >-
+      /var/lib/pacman/db.lck exists: another pacman is running or a
+      previous run died holding the lock. Finish/kill it (rm the stale
+      lock), then run again.
+
+- name: Is the SteamOS conversion part of this run?
+  ansible.builtin.set_fact:
+    steamify_cachyos_wants_gaming: "{{ steamify_cachyos_options is none or 'gaming' in steamify_cachyos_options }}"
+
+- name: Check which display manager is enabled
+  ansible.builtin.command:
+    argv: [readlink, /etc/systemd/system/display-manager.service]
+  changed_when: false
+  failed_when: false
+  become: false
+  register: steamify_cachyos_dm_link
+  when: steamify_cachyos_wants_gaming
+
+- name: Fail on a conflicting display manager
+  ansible.builtin.assert:
+    that: >-
+      steamify_cachyos_dm_link.rc != 0
+      or 'plasmalogin' in steamify_cachyos_dm_link.stdout
+    fail_msg: >-
+      {{ steamify_cachyos_dm_link.stdout | trim | default('A display manager') }}
+      is enabled as display-manager.service. Steamify needs
+      plasma-login-manager (plasmalogin); the wizard only cleans up
+      leftover config, not a live second display manager. Disable the
+      other one first: sudo systemctl disable --now <dm>.service
+  when: steamify_cachyos_wants_gaming
+
+- name: Check whether Plasma 6 tooling is present
+  ansible.builtin.shell: command -v kwriteconfig6
+  args:
+    executable: /bin/bash
+  become: false
+  changed_when: false
+  failed_when: false
+  register: steamify_cachyos_kwriteconfig
+  when: steamify_cachyos_wants_gaming
+
+- name: Warn when kwriteconfig6 is missing
+  ansible.builtin.debug:
+    msg: >-
+      kwriteconfig6 not found; the conversion edits KDE settings with it
+      and will fail later. Install it first: sudo pacman -S kconfig
+  when:
+    - steamify_cachyos_wants_gaming
+    - steamify_cachyos_kwriteconfig.rc != 0
+
+- name: Check whether Steam is running
+  ansible.builtin.shell: pgrep -x steam >/dev/null || pgrep -x steamwebhelper >/dev/null
+  args:
+    executable: /bin/bash
+  become: false
+  changed_when: false
+  failed_when: false
+  register: steamify_cachyos_steam_running
+
+- name: Warn when Steam is running
+  ansible.builtin.debug:
+    msg: >-
+      Steam is running. The wizard never closes it in gaming mode, so
+      shortcut/Steam-game changes may not apply until Steam is closed and
+      the run is repeated.
+  when: steamify_cachyos_steam_running.rc == 0
+
+- name: Check free space on /
+  ansible.builtin.set_fact:
+    steamify_cachyos_free_gb: >-
+      {{ ((mounts | selectattr('mount', 'equalto', '/')
+           | map(attribute='size_available') | first) / 1073741824)
+          | round(1) }}
+  vars:
+    mounts: "{{ ansible_facts['mounts'] }}"
+
+- name: Warn when / is running low on space
+  ansible.builtin.debug:
+    msg: >-
+      {{ steamify_cachyos_free_gb }} GiB free on / (threshold
+      {{ steamify_cachyos_min_free_gb }} GiB): kernel headers and DKMS builds for
+      the LEDs/CEC/power-off modules need several GiB.
+  when: steamify_cachyos_free_gb | float < steamify_cachyos_min_free_gb | float
+
+- name: Look for an existing conversion
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  become: false
+  loop: "{{ steamify_cachyos_marker_paths }}"
+  register: steamify_cachyos_state_paths
+
+- name: Notice an existing conversion (this run is a re-apply/update)
+  ansible.builtin.debug:
+    msg: >-
+      Steamify state found ({{ item.item }}); the wizard detects what is
+      on from the system, so this run applies updates on top of it.
+  loop: "{{ steamify_cachyos_state_paths.results }}"
+  when: item.stat.exists
+  loop_control:
+    label: "{{ item.item | basename }}"

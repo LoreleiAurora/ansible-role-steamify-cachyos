@@ -1,0 +1,17 @@
+---
+galaxy_info:
+  role_name: steamify_cachyos
+  namespace: loreleiaurora
+  author: LoreleiAurora
+  description: >-
+    Apply the Steamify CachyOS SteamOS conversion by downloading and
+    running the released steamify.sh wizard (by theupriser)
+    non-interactively.
+  license: MIT
+  min_ansible_version: "2.12"
+  platforms:
+    - name: ArchLinux
+      versions:
+        - all
+
+dependencies: []

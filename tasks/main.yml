@@ -1,0 +1,107 @@
+---
+# Download the released steamify.sh bundle and run it non-interactively as
+# the connecting user. All real logic stays in the wizard (steamify.sh):
+# this role only fetches it, checks the ground it will walk on, and runs
+# it with --defaults plus the --options/--boot this host's vars choose.
+
+- name: Preflight checks
+  ansible.builtin.include_tasks: preflight.yml
+  when: steamify_cachyos_preflight | bool
+
+- name: Download the newest released bundle
+  ansible.builtin.get_url:
+    url: "{{ steamify_cachyos_script_url }}"
+    dest: "{{ steamify_cachyos_script_path }}"
+    mode: "0755"
+  become: false
+
+- name: Build the wizard's argument list
+  ansible.builtin.set_fact:
+    steamify_cachyos_args: "{{ ['--defaults']
+      + (['--options', steamify_cachyos_options | join(',')] if steamify_cachyos_options is not none else [])
+      + (['--boot', steamify_cachyos_boot] if steamify_cachyos_boot is not none else []) }}"
+
+- name: Record the conversion markers before the run
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  become: false
+  loop: "{{ steamify_cachyos_marker_paths }}"
+  register: steamify_cachyos_state_before
+
+- name: Read /etc/os-release before the run
+  ansible.builtin.slurp:
+    src: /etc/os-release
+  become: false
+  register: steamify_cachyos_os_release_before
+
+- name: Reset the change flags (set_fact values persist across plays)
+  ansible.builtin.set_fact:
+    steamify_cachyos_marker_changed: false
+    steamify_cachyos_variant_changed: false
+
+- name: "Run steamify (can take a while: kernel headers, DKMS builds, downloads)"
+  ansible.builtin.command:
+    argv: "{{ [steamify_cachyos_script_path] + steamify_cachyos_args }}"
+  environment:
+    TERM: xterm
+  become: false
+  async: "{{ steamify_cachyos_timeout | int }}"
+  poll: 30
+  register: steamify_cachyos_run
+  changed_when: true
+
+- name: Show the run's output (last lines)
+  ansible.builtin.debug:
+    msg: "{{ steamify_cachyos_run.stdout_lines[-20:] | default(['(no output)']) }}"
+  when: steamify_cachyos_run.stdout_lines | default([]) | length > 0
+
+- name: Record the conversion markers after the run
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  become: false
+  loop: "{{ steamify_cachyos_marker_paths }}"
+  register: steamify_cachyos_state_after
+
+- name: Read /etc/os-release after the run
+  ansible.builtin.slurp:
+    src: /etc/os-release
+  become: false
+  register: steamify_cachyos_os_release_after
+
+- name: Detect session-config changes (conversion markers)
+  ansible.builtin.set_fact:
+    steamify_cachyos_marker_changed: >-
+      {{ steamify_cachyos_marker_changed | default(false)
+         or ((steamify_cachyos_state_before.results[item].stat.mtime | default(0))
+             != (steamify_cachyos_state_after.results[item].stat.mtime | default(0))) }}
+  loop: "{{ range(0, steamify_cachyos_marker_paths | length) | list }}"
+  loop_control:
+    label: "{{ steamify_cachyos_marker_paths[item] | basename }}"
+
+- name: Detect session-config changes (os-release VARIANT_ID)
+  ansible.builtin.set_fact:
+    steamify_cachyos_variant_changed: >-
+      {{ (steamify_cachyos_os_release_before.content | b64decode
+          | regex_search('VARIANT_ID=.*') | default(''))
+         != (steamify_cachyos_os_release_after.content | b64decode
+             | regex_search('VARIANT_ID=.*') | default('')) }}
+
+- name: Decide whether the run changed session config
+  ansible.builtin.set_fact:
+    steamify_cachyos_needs_restart: >-
+      {{ steamify_cachyos_marker_changed
+         or steamify_cachyos_variant_changed
+         or (steamify_cachyos_run.stdout is search('(?i)\brestart\b')) }}
+
+- name: Reboot when asked and the wizard changed session config
+  ansible.builtin.reboot:
+  become: true
+  register: steamify_cachyos_reboot_task
+  when: steamify_cachyos_reboot | bool and steamify_cachyos_needs_restart
+
+- name: Notice that a restart is needed
+  ansible.builtin.debug:
+    msg: >-
+      The changes take effect after a restart
+      (run again with -e steamify_cachyos_reboot=true, or reboot).
+  when: steamify_cachyos_needs_restart and not (steamify_cachyos_reboot | bool)

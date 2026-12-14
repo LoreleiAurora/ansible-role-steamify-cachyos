@@ -1,0 +1,115 @@
+---
+# Changesets release flow.
+#
+#   push to main with pending .changeset/*.md
+#     -> release.sh bump (version in meta/main.yml, CHANGELOG.md)
+#     -> Release PR for you to merge
+#
+#   push to main where meta's version has no v* tag yet
+#     -> tag v<version>, GitHub release with that changelog section,
+#        Ansible Galaxy import (when the GALAXY_TOKEN secret exists)
+name: release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-pr:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Decide whether pending changesets exist
+        id: pending
+        run: |
+          n="$(find .changeset -maxdepth 1 -name '*.md' ! -name 'README.md' | wc -l)"
+          echo "count=$n" >> "$GITHUB_OUTPUT"
+
+      - name: Compute the release version
+        id: version
+        if: steps.pending.outputs.count != '0'
+        run: echo "version=$(./tools/release.sh next-version)" >> "$GITHUB_OUTPUT"
+
+      - name: Skip when a release PR is already open
+        if: steps.pending.outputs.count != '0'
+        run: |
+          if gh pr list --head "release-${{ steps.version.outputs.version }}" | grep -q .; then
+            echo "A release PR for ${{ steps.version.outputs.version }} is already open; skipping."
+            exit 0
+          fi
+
+      - name: Apply the pending changesets
+        if: steps.pending.outputs.count != '0'
+        run: ./tools/release.sh bump
+
+      - name: Open the Release PR
+        if: steps.pending.outputs.count != '0'
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          git checkout -b "release-$version"
+          git config user.name "changesets[bot]"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          git commit -m "chore(release): $version"
+          # The branch belongs to CI; a leftover from an earlier failed run
+          # (it dies at PR creation) must not block the next one.
+          git push --force origin "release-$version"
+          gh pr create \
+            --head "release-$version" \
+            --title "chore(release): $version" \
+            --body "Release PR generated from the pending changesets. Merging tags v$version, cuts the GitHub release and imports the role to Ansible Galaxy."
+
+  tag-and-galaxy:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GALAXY_TOKEN: ${{ secrets.GALAXY_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag, release and import when the version is not tagged yet
+        run: |
+          version="$(sed -n 's/^## \([0-9][0-9.]*\) - .*/\1/p' CHANGELOG.md | head -1)"
+          if [ -z "$version" ]; then
+            echo "CHANGELOG has no released section yet; nothing to tag."
+            exit 0
+          fi
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            echo "v$version already exists; nothing to release."
+            exit 0
+          fi
+
+          notes="$(awk -v ver="$version" '
+            $0 ~ "^## " ver " - " { flag = 1; next }
+            flag && /^## [0-9]/ { flag = 0 }
+            flag { print }
+          ' CHANGELOG.md)"
+          [ -n "$notes" ] || notes="Release $version"
+
+          git tag "v$version"
+          git push origin "v$version"
+          gh release create "v$version" --title "v$version" --notes "$notes"
+
+          if [ -n "${GALAXY_TOKEN:-}" ]; then
+            pipx install ansible-core
+            export PATH="$HOME/.local/bin:$PATH"
+            cfg="$(mktemp -d)/ansible.cfg"
+            printf '[galaxy]\nserver_list = galaxy\n\n[galaxy_server.galaxy]\nurl = https://galaxy.ansible.com/\ntoken = %s\n' \
+              "$GALAXY_TOKEN" > "$cfg"
+            ANSIBLE_CONFIG="$cfg" ansible-galaxy role import --role-name=steamify_cachyos LoreleiAurora ansible-role-steamify-cachyos
+            echo "Galaxy import triggered for $version."
+          else
+            echo "No GALAXY_TOKEN secret; skipping the Galaxy import."
+            echo "Either add the secret or enable the repo once in the Galaxy UI (then it imports on every tag by itself)."
+          fi

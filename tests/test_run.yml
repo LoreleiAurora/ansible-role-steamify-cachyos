@@ -1,0 +1,177 @@
+---
+# Role logic tests against the stub wizard: argument building, restart
+# detection (marker mtimes, os-release VARIANT_ID, output fallback) and
+# failure propagation. Run against the QEMU test VM; the stub is already
+# staged by test_preflight.yml's bootstrap play (or by the copy below).
+
+- name: "Role run: stage the stub wizard and clear its state"
+  hosts: steamify-test
+  gather_facts: false
+  tasks:
+    - name: Create the tests' cache directory
+      ansible.builtin.file:
+        path: "~/.cache/steamify-test"
+        state: directory
+        mode: "0755"
+
+    - name: Copy the stub to the VM
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/fixtures/stub-steamify.sh"
+        dest: "~/.cache/steamify-test/stub-src.sh"
+        mode: "0755"
+
+    - name: Remove leftovers from previous cases
+      ansible.builtin.file:
+        path: "~/.cache/steamify-test/{{ item }}"
+        state: absent
+      loop: [argv.log, behaviour]
+
+- name: "Role run: argument building"
+  hosts: steamify-test
+  gather_facts: true
+  vars: &stub_run
+    steamify_cachyos_script_url: "file://{{ ansible_user_dir }}/.cache/steamify-test/stub-src.sh"
+    steamify_cachyos_script_path: "{{ ansible_user_dir }}/.cache/steamify-test/steamify.sh"
+  tasks:
+    - name: Run the role with options and a boot mode
+      ansible.builtin.include_role:
+        name: steamify_cachyos
+      vars:
+        <<: *stub_run
+        steamify_cachyos_options: [gaming, vapor_theme]
+        steamify_cachyos_boot: desktop
+
+    - name: Read the stub's argument log
+      ansible.builtin.slurp:
+        src: "{{ ansible_user_dir }}/.cache/steamify-test/argv.log"
+      register: steamify_cachyos_test_argv
+
+    - name: Verify the wizard got --defaults, --options and --boot
+      ansible.builtin.assert:
+        that:
+          - steamify_cachyos_test_argv.content | b64decode is search('--options gaming,vapor_theme')
+          - steamify_cachyos_test_argv.content | b64decode is search('--boot desktop')
+          - steamify_cachyos_test_argv.content | b64decode is search('--defaults')
+        success_msg: argument list matches the role variables
+
+- name: "Role run: plain defaults mode (no options, no boot)"
+  hosts: steamify-test
+  gather_facts: true
+  tasks:
+    - name: Clear the stub's log and behaviour
+      ansible.builtin.file:
+        path: "{{ ansible_user_dir }}/.cache/steamify-test/{{ item }}"
+        state: absent
+      loop: [argv.log, behaviour]
+
+    - name: Run the role without options or boot mode
+      ansible.builtin.include_role:
+        name: steamify_cachyos
+      vars: *stub_run
+
+    - name: Read the stub's argument log
+      ansible.builtin.slurp:
+        src: "{{ ansible_user_dir }}/.cache/steamify-test/argv.log"
+      register: steamify_cachyos_test_argv
+
+    - name: Verify only --defaults was passed
+      ansible.builtin.assert:
+        that:
+          - steamify_cachyos_test_argv.content | b64decode is search('--defaults')
+          - steamify_cachyos_test_argv.content | b64decode is not search('--options')
+          - steamify_cachyos_test_argv.content | b64decode is not search('--boot')
+
+- name: "Role run: restart detection via marker files"
+  hosts: steamify-test
+  gather_facts: true
+  tasks:
+    - name: Tell the stub to create the conversion markers
+      ansible.builtin.copy:
+        content: touch
+        dest: "{{ ansible_user_dir }}/.cache/steamify-test/behaviour"
+        mode: "0644"
+
+    - name: Run the role
+      ansible.builtin.include_role:
+        name: steamify_cachyos
+      vars: *stub_run
+
+    - name: Check that the marker change counts as session-config change
+      ansible.builtin.assert:
+        that: steamify_cachyos_needs_restart
+        success_msg: marker mtime change detected
+
+    - name: Make the stub silent for the re-run
+      ansible.builtin.file:
+        path: "{{ ansible_user_dir }}/.cache/steamify-test/behaviour"
+        state: absent
+
+    - name: Run the role again (stub silent, markers untouched)
+      ansible.builtin.include_role:
+        name: steamify_cachyos
+      vars: *stub_run
+
+    - name: Check that an unchanged second run needs no restart
+      ansible.builtin.assert:
+        that: not steamify_cachyos_needs_restart
+        success_msg: idempotent re-run detected as no-change
+
+- name: "Role run: restart detection via the wizard's output"
+  hosts: steamify-test
+  gather_facts: true
+  tasks:
+    - name: Remove the conversion markers so only the output signal remains
+      become: true
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ ansible_user_dir }}/.config/plasmalogin.conf.d/10-gamescope-autologin.conf"
+        - "{{ ansible_user_dir }}/.local/state/steamify"
+
+    - name: Tell the stub to print a restart line
+      ansible.builtin.copy:
+        content: print-restart
+        dest: "{{ ansible_user_dir }}/.cache/steamify-test/behaviour"
+        mode: "0644"
+
+    - name: Run the role
+      ansible.builtin.include_role:
+        name: steamify_cachyos
+      vars: *stub_run
+
+    - name: Check that the output fallback detected the restart need
+      ansible.builtin.assert:
+        that: steamify_cachyos_needs_restart
+        success_msg: output wording detected as last-resort signal
+
+- name: "Role run: a failing wizard fails the run"
+  hosts: steamify-test
+  gather_facts: true
+  tasks:
+    - name: Tell the stub to fail
+      ansible.builtin.copy:
+        content: fail
+        dest: "{{ ansible_user_dir }}/.cache/steamify-test/behaviour"
+        mode: "0644"
+
+    - name: Run the role, expecting the command to fail
+      block:
+        - name: Include the role
+          ansible.builtin.include_role:
+            name: steamify_cachyos
+          vars: *stub_run
+
+        - name: Fail when the failing stub counted as success
+          ansible.builtin.fail:
+            msg: the role did not propagate the wizard's exit code
+      rescue:
+        - name: Verify the right task failed
+          ansible.builtin.assert:
+            that: ansible_failed_task.name is search('Run steamify')
+            success_msg: wizard failure propagated as expected
+
+    - name: Clear the failing behaviour for later books
+      ansible.builtin.file:
+        path: "{{ ansible_user_dir }}/.cache/steamify-test/behaviour"
+        state: absent

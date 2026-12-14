@@ -1,0 +1,46 @@
+---
+# Steamify, via the bash wizard's own logic.
+#
+# The role downloads the released single-file bundle and runs it
+# non-interactively (--defaults), so the wizard stays the single source of
+# truth. `steamify_cachyos_options` (null = the menu's preselection) and
+# `steamify_cachyos_boot` map onto its --options / --boot flags.
+
+steamify_cachyos_script_url: >-
+  https://github.com/theupriser/steamify-cachyos/releases/latest/download/steamify.sh
+
+# Where the downloaded bundle lives on the target. Expanded to the user's
+# home by default, so it needs no root.
+steamify_cachyos_script_path: "{{ ansible_user_dir }}/.cache/steamify/steamify.sh"
+
+# Feature ids for the wizard's --options flag (exactly these on, the rest
+# off; an item on brings its parent). null = plain --defaults: whatever the
+# menu would preselect, items this PC can't use are skipped with a warning.
+steamify_cachyos_options: null
+
+# gamescope | desktop (desktop only with gaming; the wizard enforces that).
+steamify_cachyos_boot: null
+
+# Reboot after the run, but only when the wizard changed session config.
+# Default off: a reboot in the middle of a bigger run surprises nobody
+# politely. Turn it on for unattended/ISO-style runs.
+steamify_cachyos_reboot: false
+
+# The preflight checks (tasks/preflight.yml) run before the script.
+steamify_cachyos_preflight: true
+
+# Warn when / has less free space than this before a run: kernel headers
+# and DKMS builds are big.
+steamify_cachyos_min_free_gb: 8
+
+# Upper bound for a wizard run in seconds: kernel headers, DKMS modules and
+# Valve's presets download can all take their time on first apply.
+steamify_cachyos_timeout: 7200
+
+# Files whose change means "session config changed, a restart applies it":
+# the conversion marker drop-in (gaming_status's marker) and the wizard's
+# state dir. Their mtimes are compared before and after the run; no reliance
+# on the wizard's output wording.
+steamify_cachyos_marker_paths:
+  - "{{ ansible_user_dir }}/.config/plasmalogin.conf.d/10-gamescope-autologin.conf"
+  - "{{ ansible_user_dir }}/.local/state/steamify"

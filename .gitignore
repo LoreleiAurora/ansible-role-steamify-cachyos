@@ -1,0 +1,8 @@
+# QEMU test VM working files (overlay, seed, keys, logs, generated inventory)
+tests/vm/tmp/
+# Vendored collections / lint caches
+.ansible/
+__pycache__/
+
+# local-only settings snapshot
+.repo-settings-local.md

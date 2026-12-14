@@ -1,0 +1,57 @@
+---
+# Real-wizard smoke test (./tests/run.sh --wizard). Runs the actual
+# released steamify.sh bundle against the CachyOS test VM: real
+# preflight, real package installs, real conversion. Heavy; CI runs it on dispatch and schedule, not per PR
+# on schedule/dispatch, not per PR.
+#
+# The server image has no desktop: the wizard targets a Plasma
+# installation, so the test installs it first (what the Steamify ISO
+# provides on real installs).
+
+- name: "Wizard smoke: give the server VM a Plasma session to convert"
+  hosts: steamify-test
+  gather_facts: true
+  tasks:
+    - name: Check whether Plasma is installed
+      ansible.builtin.command:
+        argv: [pacman, -Q, plasma]
+      changed_when: false
+      failed_when: false
+      register: steamify_cachyos_test_plasma
+
+    - name: Install Plasma and plasma-login-manager (a big download; only once per overlay)
+      become: true
+      ansible.builtin.command:
+        argv: [pacman, -Sy, --noconfirm, --needed, plasma, konsole, plasma-login-manager]
+      changed_when: true
+      when: steamify_cachyos_test_plasma.rc != 0
+
+- name: "Wizard smoke: first run converts the VM"
+  hosts: steamify-test
+  gather_facts: true
+  roles:
+    - role: steamify_cachyos
+      vars:
+        steamify_cachyos_reboot: "{{ steamify_cachyos_wizard_reboot | default(false) }}"
+
+- name: "Wizard smoke: verify the conversion"
+  hosts: steamify-test
+  gather_facts: true
+  tasks:
+    - name: Check for the conversion marker drop-in
+      ansible.builtin.stat:
+        path: "{{ ansible_user_dir }}/.config/plasmalogin.conf.d/10-gamescope-autologin.conf"
+      register: steamify_cachyos_test_marker
+
+    - name: Assert the conversion landed
+      ansible.builtin.assert:
+        that: steamify_cachyos_test_marker.stat.exists
+        success_msg: the wizard converted the VM to the SteamOS session
+
+- name: "Wizard smoke: second run is the update path"
+  hosts: steamify-test
+  gather_facts: true
+  roles:
+    - role: steamify_cachyos
+      vars:
+        steamify_cachyos_reboot: false
