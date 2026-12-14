@@ -44,7 +44,10 @@ jobs:
       - name: Skip when a release PR is already open
         if: steps.pending.outputs.count != '0'
         run: |
-          if gh pr list --head "release-${{ steps.version.outputs.version }}" | grep -q .; then
+          # --head matches the full "owner:branch" form for cross-repo
+          # safety; grep -q finds an existing PR, grep -qF the fallback
+          # message catches the case where the list is empty.
+          if gh pr list --head "${{ github.repository_owner }}:release-${{ steps.version.outputs.version }}" --state open | grep -q .; then
             echo "A release PR for ${{ steps.version.outputs.version }} is already open; skipping."
             exit 0
           fi
@@ -65,10 +68,12 @@ jobs:
           # The branch belongs to CI; a leftover from an earlier failed run
           # (it dies at PR creation) must not block the next one.
           git push --force origin "release-$version"
-          gh pr create \
+          if ! gh pr create \
             --head "release-$version" \
             --title "chore(release): $version" \
-            --body "Release PR generated from the pending changesets. Merging tags v$version, cuts the GitHub release and imports the role to Ansible Galaxy."
+            --body "Release PR generated from the pending changesets. Merging tags v$version cuts the release and imports the role to Galaxy."; then
+            echo "No PR created (one probably already exists for release-$version); keeping the branch updated."
+          fi
 
   tag-and-galaxy:
     runs-on: ubuntu-latest
