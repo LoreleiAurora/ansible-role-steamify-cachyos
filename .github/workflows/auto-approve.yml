@@ -1,0 +1,19 @@
+name: Approve dependency updates
+
+on: pull_request
+
+# Renovate's own automerge needs one approving review to satisfy the
+# main ruleset; this bot supplies it for Renovate's tooling PRs only.
+permissions:
+  pull-requests: write
+
+jobs:
+  approve:
+    name: Approve renovate updates
+    runs-on: ubuntu-latest
+    if: github.actor == 'renovate[bot]'
+    steps:
+      - name: Approve
+        uses: hmarr/auto-approve-action@v4
+        with:
+          review-message: 'Auto-approved: Renovate tooling update'
