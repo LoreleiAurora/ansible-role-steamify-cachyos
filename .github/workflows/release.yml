@@ -28,7 +28,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Decide whether pending changesets exist
         id: pending
@@ -81,7 +81,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GALAXY_TOKEN: ${{ secrets.GALAXY_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Tag, release and import when the version is not tagged yet
         run: |
