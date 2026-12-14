@@ -1,7 +1,9 @@
 ---
 galaxy_info:
   role_name: steamify_cachyos
-  namespace: loreleiaurora
+  # No namespace here: the legacy importer derives it from the GitHub
+  # account (LoreleiAurora), whose casing matches the Galaxy role
+  # namespace; a lowercase override would fail the import.
   author: LoreleiAurora
   description: >-
     Apply the Steamify CachyOS SteamOS conversion by downloading and
